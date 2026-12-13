@@ -50,8 +50,12 @@ namespace SkillMesh.API.Services
                     AssessmentName = dto.AssessmentName,
                     Description = dto.Description,
                     AssessmentType = dto.AssessmentType,
+                    SkillId = dto.SkillId,
+                    SkillLevelId = dto.SkillLevelId,
                     DurationMinutes = dto.DurationMinutes,
                     PassingPercentage = dto.PassingPercentage,
+                    MaxAttempts = dto.MaxAttempts,
+                    RetakeWaitDays = dto.RetakeWaitDays,
                     IsActive = true
                 };
 
@@ -75,8 +79,11 @@ namespace SkillMesh.API.Services
                     AssessmentName = dto.AssessmentName,
                     Description = dto.Description,
                     AssessmentType = dto.AssessmentType,
+                    SkillLevelId = dto.SkillLevelId,
                     DurationMinutes = dto.DurationMinutes,
                     PassingPercentage = dto.PassingPercentage,
+                    MaxAttempts = dto.MaxAttempts,
+                    RetakeWaitDays = dto.RetakeWaitDays,
                     IsActive = dto.IsActive
                 };
 

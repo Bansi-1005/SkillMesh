@@ -7,5 +7,6 @@
         public string Difficulty { get; set; }
         public decimal? DurationHours { get; set; }
         public bool IsPublished { get; set; }
+        public List<int> SkillIds { get; set; } = [];
     }
 }

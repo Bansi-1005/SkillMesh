@@ -17,8 +17,8 @@ import {
   Power,
   X,
   AlertTriangle,
+  Pencil,
 } from "lucide-react";
-
 import DashboardLayout from "../../components/DashboardLayout";
 
 const API_BASE_URL = (
@@ -50,8 +50,10 @@ function valueOf(object, camel, pascal) {
 }
 
 function getUserId(user) {
-  return valueOf(user, "userId", "UserId") ??
-    valueOf(user, "id", "Id");
+  return (
+    valueOf(user, "userId", "UserId") ??
+    valueOf(user, "id", "Id")
+  );
 }
 
 function getFirstName(user) {
@@ -85,7 +87,7 @@ function getRole(user) {
   )
     .trim()
     .toLowerCase()
-    .replace(/[\s_-]/g, "");
+    .replace(/[\s\_-]/g, "");
 
   if (rawRole === "superadmin" || Number(roleId) === 1) {
     return "Super Admin";
@@ -176,7 +178,9 @@ function SuccessMessage({ message, onDismiss }) {
 
       <div className="min-w-0 flex-1">
         <p className="font-semibold">Success</p>
+
         <p className="mt-0.5 break-words">{message}</p>
+
         <p className="mt-1 text-xs text-emerald-700">
           This message will disappear automatically.
         </p>
@@ -228,7 +232,6 @@ function ErrorMessage({ message, onRetry }) {
 export default function UserManagement() {
   const [users, setUsers] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
-
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState("All");
@@ -246,9 +249,9 @@ export default function UserManagement() {
   const [tableSuccess, setTableSuccess] = useState("");
 
   const [confirmUser, setConfirmUser] = useState(null);
+  const [editingUserId, setEditingUserId] = useState(null);
 
-  // NEW: Automatically dismiss the registration success message
-  // 4 seconds after it appears or changes.
+  // Automatically dismiss the registration success message.
   useEffect(() => {
     if (!registrationSuccess) return undefined;
 
@@ -259,8 +262,7 @@ export default function UserManagement() {
     return () => window.clearTimeout(timeoutId);
   }, [registrationSuccess]);
 
-  // NEW: Automatically dismiss the table success message
-  // 4 seconds after it appears or changes.
+  // Automatically dismiss the table success message.
   useEffect(() => {
     if (!tableSuccess) return undefined;
 
@@ -348,8 +350,48 @@ export default function UserManagement() {
 
   function clearForm() {
     setForm(EMPTY_FORM);
+    setEditingUserId(null);
     setError("");
     setRegistrationSuccess("");
+  }
+
+  // Fill the existing form with the selected user's details.
+  function handleEditUser(user) {
+    const role = getRole(user);
+    const userId = getUserId(user);
+
+    if (role === "Super Admin") {
+      setListError("Super Admin accounts cannot be edited here.");
+      return;
+    }
+
+    if (userId === null || userId === undefined) {
+      setListError(
+        "Cannot edit this user because the user ID is missing."
+      );
+      return;
+    }
+
+    setEditingUserId(userId);
+
+    setForm({
+      firstName: getFirstName(user),
+      lastName: getLastName(user),
+      email: getEmail(user),
+      password: "",
+      phone: getPhone(user),
+      role,
+    });
+
+    setError("");
+    setRegistrationSuccess("");
+    setTableSuccess("");
+    setListError("");
+
+    window.scrollTo({
+      top: 0,
+      behavior: "smooth",
+    });
   }
 
   // Open the confirmation modal before changing user status.
@@ -431,7 +473,6 @@ export default function UserManagement() {
 
       setConfirmUser(null);
 
-      // Show the table success message.
       setTableSuccess(
         `${getFullName(user)} has been ${
           nextStatus ? "activated" : "deactivated"
@@ -452,7 +493,7 @@ export default function UserManagement() {
     }
   }
 
-  // Register an Admin or independent Learner.
+  // Register a new user or update the selected user.
   async function handleSubmit(event) {
     event.preventDefault();
 
@@ -465,15 +506,18 @@ export default function UserManagement() {
     const phone = form.phone.trim();
     const selectedRole = form.role;
 
-    if (!firstName || !lastName || !email || !form.password) {
+    if (!firstName || !lastName || !email) {
       setError("Please fill in all required fields.");
       return;
     }
 
-    if (form.password.length < 8) {
-      setError(
-        "Password must contain at least 8 characters."
-      );
+    if (!editingUserId && !form.password) {
+      setError("Please fill in all required fields.");
+      return;
+    }
+
+    if (!editingUserId && form.password.length < 8) {
+      setError("Password must contain at least 8 characters.");
       return;
     }
 
@@ -484,18 +528,22 @@ export default function UserManagement() {
       return;
     }
 
-    const endpoint =
-      selectedRole === "Admin"
+    const isEditing = editingUserId !== null;
+
+    const endpoint = isEditing
+      ? `/api/UserManagement/users/${editingUserId}`
+      : selectedRole === "Admin"
         ? "/api/Auth/register/admin"
         : "/api/Auth/register/learner";
 
-    // No OrganizationId is sent.
     const payload = {
       firstName,
       lastName,
       email,
-      password: form.password,
       phone: phone || null,
+      ...(isEditing
+        ? { roleId: selectedRole === "Admin" ? 2 : 3 }
+        : { password: form.password }),
     };
 
     setSaving(true);
@@ -504,7 +552,7 @@ export default function UserManagement() {
       const response = await fetch(
         `${API_BASE_URL}${endpoint}`,
         {
-          method: "POST",
+          method: isEditing ? "PUT" : "POST",
           headers: {
             "Content-Type": "application/json",
             Accept: "application/json",
@@ -521,33 +569,44 @@ export default function UserManagement() {
           response.status === 401
             ? "Your session has expired. Please log in again."
             : response.status === 403
-              ? "You are not authorized to create this account. Sign in as Super Admin."
+              ? isEditing
+                ? "Only a Super Admin can edit user details."
+                : "You are not authorized to create this account. Sign in as Super Admin."
               : getErrorMessage(
                   data,
-                  `Could not register the ${selectedRole}.`
+                  isEditing
+                    ? "Could not update user details."
+                    : `Could not register the ${selectedRole}.`
                 )
         );
       }
 
-      // Show the registration success message.
-      setRegistrationSuccess(
-        getErrorMessage(
-          data,
-          `${selectedRole} registered successfully.`
-        )
-      );
+      if (isEditing) {
+        setTableSuccess(
+          `${firstName} ${lastName} updated successfully.`
+        );
+      } else {
+        setRegistrationSuccess(
+          getErrorMessage(
+            data,
+            `${selectedRole} registered successfully.`
+          )
+        );
+      }
 
       setForm(EMPTY_FORM);
+      setEditingUserId(null);
       setCurrentPage(1);
 
-      // Refresh the user table.
       await loadUsers();
     } catch (err) {
       setError(
         err instanceof TypeError
           ? "Cannot connect to the backend. Check the API URL, backend and CORS settings."
           : err.message ||
-              `Could not register the ${selectedRole}.`
+              (editingUserId
+                ? "Could not update user details."
+                : `Could not register the ${selectedRole}.`)
       );
     } finally {
       setSaving(false);
@@ -705,7 +764,7 @@ export default function UserManagement() {
         ))}
       </section>
 
-      {/* Registration form */}
+      {/* Registration and edit form */}
       <section className="mt-6 rounded-2xl border border-slate-100 bg-white p-5 shadow-sm sm:p-8">
         <div className="flex items-start gap-3 border-b border-slate-100 pb-5">
           <span className="rounded-xl bg-indigo-50 p-3 text-indigo-600">
@@ -714,11 +773,13 @@ export default function UserManagement() {
 
           <div>
             <h2 className="text-xl font-bold text-[#17233F]">
-              Register a User
+              {editingUserId ? "Edit User" : "Register a User"}
             </h2>
 
             <p className="mt-1 text-sm text-slate-500">
-              Create an Admin or Learner account for SkillMesh.
+              {editingUserId
+                ? "Update the selected user details."
+                : "Create an Admin or Learner account for SkillMesh."}
             </p>
           </div>
         </div>
@@ -863,45 +924,47 @@ export default function UserManagement() {
               </div>
             </div>
 
-            <div>
-              <label
-                htmlFor="password"
-                className="mb-2 block text-sm font-semibold text-slate-700"
-              >
-                Temporary Password *
-              </label>
+            {!editingUserId && (
+              <div>
+                <label
+                  htmlFor="password"
+                  className="mb-2 block text-sm font-semibold text-slate-700"
+                >
+                  Temporary Password *
+                </label>
 
-              <div className="relative">
-                <LockKeyhole
-                  size={18}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-                />
+                <div className="relative">
+                  <LockKeyhole
+                    size={18}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                  />
 
-                <input
-                  id="password"
-                  name="password"
-                  type="password"
-                  required
-                  minLength={8}
-                  maxLength={128}
-                  autoComplete="new-password"
-                  value={form.password}
-                  onChange={handleChange}
-                  placeholder="At least 8 characters"
-                  className="w-full rounded-xl border border-slate-200 py-3 pl-10 pr-4 text-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-                />
+                  <input
+                    id="password"
+                    name="password"
+                    type="password"
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    value={form.password}
+                    onChange={handleChange}
+                    placeholder="At least 8 characters"
+                    className="w-full rounded-xl border border-slate-200 py-3 pl-10 pr-4 text-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  />
+                </div>
+
+                <p className="mt-2 text-xs text-slate-500">
+                  The backend must hash the password before saving it.
+                </p>
               </div>
-
-              <p className="mt-2 text-xs text-slate-500">
-                The backend must hash the password before saving it.
-              </p>
-            </div>
+            )}
           </div>
 
           <div className="rounded-xl bg-slate-50 p-4 text-sm text-slate-600">
-            Users learn independently. No organization selection is
-            required. Super Admin accounts cannot be registered from
-            this form.
+            {editingUserId
+              ? "Password is not changed when editing user details."
+              : "Users learn independently. No organization selection is required. Super Admin accounts cannot be registered from this form."}
           </div>
 
           <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:justify-end">
@@ -911,7 +974,7 @@ export default function UserManagement() {
               onClick={clearForm}
               className="rounded-xl border border-slate-200 px-5 py-3 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
             >
-              Clear Form
+              {editingUserId ? "Cancel Edit" : "Clear Form"}
             </button>
 
             <button
@@ -925,12 +988,19 @@ export default function UserManagement() {
                     size={18}
                     className="animate-spin"
                   />
-                  Registering...
+                  {editingUserId ? "Updating..." : "Registering..."}
                 </>
               ) : (
                 <>
-                  <UserPlus size={18} />
-                  Register {form.role}
+                  {editingUserId ? (
+                    <Pencil size={18} />
+                  ) : (
+                    <UserPlus size={18} />
+                  )}
+
+                  {editingUserId
+                    ? "Update User"
+                    : `Register ${form.role}`}
                 </>
               )}
             </button>
@@ -1057,7 +1127,7 @@ export default function UserManagement() {
         {!loading && !listError && (
           <>
             <div className="mt-4 overflow-x-auto rounded-xl border border-slate-100">
-              <table className="w-full min-w-[850px] text-left text-sm">
+              <table className="w-full min-w-[950px] text-left text-sm">
                 <thead className="bg-slate-50 text-slate-600">
                   <tr>
                     <th className="px-4 py-3 font-semibold">Name</th>
@@ -1066,6 +1136,7 @@ export default function UserManagement() {
                     <th className="px-4 py-3 font-semibold">Role</th>
                     <th className="px-4 py-3 font-semibold">Status</th>
                     <th className="px-4 py-3 font-semibold">Created</th>
+                    <th className="px-4 py-3 font-semibold">Actions</th>
                   </tr>
                 </thead>
 
@@ -1123,6 +1194,7 @@ export default function UserManagement() {
                                     : "bg-slate-400"
                                 }`}
                               />
+
                               {active ? "Active" : "Inactive"}
                             </span>
                           ) : (
@@ -1158,6 +1230,22 @@ export default function UserManagement() {
                         <td className="whitespace-nowrap px-4 py-4 text-slate-600">
                           {getCreatedDate(user)}
                         </td>
+
+                        <td className="px-4 py-4">
+                          {!isSuperAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => handleEditUser(user)}
+                              disabled={
+                                saving || updatingUserId !== null
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Pencil size={14} />
+                              Edit
+                            </button>
+                          )}
+                        </td>
                       </tr>
                     );
                   })}
@@ -1165,7 +1253,7 @@ export default function UserManagement() {
                   {filteredUsers.length === 0 && (
                     <tr>
                       <td
-                        colSpan={6}
+                        colSpan={7}
                         className="px-4 py-10 text-center text-slate-500"
                       >
                         {users.length === 0

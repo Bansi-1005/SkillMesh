@@ -1,134 +1,399 @@
-﻿using Microsoft.AspNetCore.Http;
+using Dapper;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SkillMesh.API.Data;
 using SkillMesh.API.DTOs.Assessments;
 using SkillMesh.API.Interfaces.IServices;
 
-namespace SkillMesh.API.Controllers
+namespace SkillMesh.API.Controllers;
+
+[ApiController]
+[Authorize(Roles = "Admin,Super Admin")]
+[Route("api/[controller]")]
+public sealed class AssessmentController : ControllerBase
 {
-    [Route("api/[controller]")]
-    [ApiController]
-    public class AssessmentController : ControllerBase
+    private readonly IAssessmentService _assessmentService;
+    private readonly DbConnectionFactory _connectionFactory;
+
+    public AssessmentController(
+        IAssessmentService assessmentService,
+        DbConnectionFactory connectionFactory)
     {
-        private readonly IAssessmentService _assessmentService;
+        _assessmentService = assessmentService;
+        _connectionFactory = connectionFactory;
+    }
 
-        public AssessmentController(
-            IAssessmentService assessmentService)
+    [HttpGet]
+    public async Task<IActionResult> GetAll() =>
+        Ok(await _assessmentService.GetAll());
+
+    [HttpGet("{id:int}")]
+    public async Task<IActionResult> GetById(int id)
+    {
+        var result = await _assessmentService.GetById(id);
+        return result is null ? NotFound("Assessment not found.") : Ok(result);
+    }
+
+    [HttpGet("skills")]
+    public async Task<IActionResult> GetSkills()
+    {
+        using var connection = _connectionFactory.CreateConnection();
+        return Ok(await connection.QueryAsync(
+            """
+            SELECT SkillId, SkillName
+            FROM dbo.Skills
+            WHERE IsActive = 1
+            ORDER BY SkillName;
+            """));
+    }
+
+    [HttpGet("skill-levels")]
+    public async Task<IActionResult> GetSkillLevels()
+    {
+        using var connection = _connectionFactory.CreateConnection();
+        return Ok(await connection.QueryAsync(
+            """
+            SELECT SkillLevelId, LevelName, LevelNumber
+            FROM dbo.SkillLevels
+            ORDER BY LevelNumber;
+            """));
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] AssessmentCreateDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.AssessmentName))
+            return BadRequest("Assessment name is required.");
+        if (dto.AssessmentType is not ("Skill" or "MCQ"))
+            return BadRequest("Assessment type must be Skill or MCQ.");
+        if (dto.AssessmentType == "Skill" &&
+            (dto.SkillId is null or <= 0 || dto.SkillLevelId is null or <= 0))
+            return BadRequest("Skill assessments require a skill and certification level.");
+        if (dto.AssessmentType == "MCQ" &&
+            (dto.SkillId is not null || dto.SkillLevelId is not null))
+            return BadRequest("Overall MCQ assessments cannot certify a single skill level.");
+        if (dto.MaxAttempts < 1 || dto.RetakeWaitDays < 0)
+            return BadRequest("Attempt limits must be positive and retake wait days cannot be negative.");
+
+        var id = await _assessmentService.Create(dto);
+        return Ok(new
         {
-            _assessmentService = assessmentService;
+            message = "Assessment created successfully as Draft.",
+            assessmentId = id
+        });
+    }
+
+    [HttpPut("{id:int}")]
+    public async Task<IActionResult> Update(
+        int id,
+        [FromBody] AssessmentUpdateDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.AssessmentName))
+            return BadRequest("Assessment name is required.");
+        if (dto.MaxAttempts < 1 || dto.RetakeWaitDays < 0)
+            return BadRequest("Attempt limits must be positive and retake wait days cannot be negative.");
+
+        var updated = await _assessmentService.Update(id, dto);
+        return updated
+            ? Ok(new { message = "Assessment draft updated successfully." })
+            : NotFound("Assessment not found.");
+    }
+
+    [HttpPost("{id:int}/draft")]
+    public async Task<IActionResult> CreateDraft(int id)
+    {
+        using var connection = _connectionFactory.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+
+        var assessment = await connection.QuerySingleOrDefaultAsync<AssessmentRow>(
+            """
+            SELECT AssessmentId, AssessmentName, Description, AssessmentType,
+                   SkillId, DurationMinutes, PassingPercentage
+            FROM dbo.Assessments
+            WHERE AssessmentId = @Id;
+            """,
+            new { Id = id },
+            transaction);
+
+        if (assessment is null) return NotFound("Assessment not found.");
+
+        var existingDraft = await connection.QuerySingleOrDefaultAsync<VersionRow>(
+            """
+            SELECT TOP (1) AssessmentVersionId, VersionNumber
+            FROM dbo.AssessmentVersions
+            WHERE AssessmentId = @Id AND VersionStatus = 'Draft'
+            ORDER BY VersionNumber DESC;
+            """,
+            new { Id = id },
+            transaction);
+
+        if (existingDraft is not null)
+        {
+            transaction.Commit();
+            return Ok(new
+            {
+                assessmentVersionId = existingDraft.AssessmentVersionId,
+                versionNumber = existingDraft.VersionNumber,
+                versionStatus = "Draft"
+            });
         }
 
-        // GET: api/Assessment
-        [HttpGet]
-        public async Task<IActionResult> GetAll()
+        var source = await connection.QuerySingleOrDefaultAsync<VersionRow>(
+            """
+            SELECT TOP (1)
+                AssessmentVersionId, VersionNumber, AssessmentName, Description,
+                DurationMinutes, PassingPercentage, MaxAttempts, RetakeWaitDays,
+                SkillLevelId
+            FROM dbo.AssessmentVersions
+            WHERE AssessmentId = @Id AND VersionStatus = 'Published'
+            ORDER BY VersionNumber DESC;
+            """,
+            new { Id = id },
+            transaction);
+
+        var nextVersion = await connection.ExecuteScalarAsync<int>(
+            """
+            SELECT ISNULL(MAX(VersionNumber), 0) + 1
+            FROM dbo.AssessmentVersions
+            WHERE AssessmentId = @Id;
+            """,
+            new { Id = id },
+            transaction);
+
+        var newVersionId = await connection.ExecuteScalarAsync<int>(
+            """
+            INSERT INTO dbo.AssessmentVersions
+                (AssessmentId, VersionNumber, AssessmentName, Description,
+                 DurationMinutes, PassingPercentage, MaxAttempts,
+                 RetakeWaitDays, SkillLevelId, VersionStatus)
+            VALUES
+                (@AssessmentId, @VersionNumber, @AssessmentName, @Description,
+                 @DurationMinutes, @PassingPercentage, @MaxAttempts,
+                 @RetakeWaitDays, @SkillLevelId, 'Draft');
+            SELECT CAST(SCOPE_IDENTITY() AS int);
+            """,
+            new
+            {
+                AssessmentId = id,
+                VersionNumber = nextVersion,
+                AssessmentName = source?.AssessmentName ?? assessment.AssessmentName,
+                Description = source?.Description ?? assessment.Description,
+                DurationMinutes = source?.DurationMinutes ?? assessment.DurationMinutes,
+                PassingPercentage = source?.PassingPercentage ?? assessment.PassingPercentage,
+                MaxAttempts = source?.MaxAttempts ?? 3,
+                RetakeWaitDays = source?.RetakeWaitDays ?? 7,
+                SkillLevelId = source?.SkillLevelId
+            },
+            transaction);
+
+        if (source is not null)
         {
-            try
-            {
-                var result = await _assessmentService.GetAll();
-
-                return Ok(result);
-            }
-            catch (Exception ex)
-            {
-                return StatusCode(
-                    500,
-                    "Error while fetching assessments: " + ex.Message);
-            }
-        }
-
-        // GET: api/Assessment/1
-        [HttpGet("{id}")]
-        public async Task<IActionResult> GetById(int id)
-        {
-            try
-            {
-                var result = await _assessmentService.GetById(id);
-
-                if (result == null)
+            await connection.ExecuteAsync(
+                """
+                INSERT INTO dbo.AssessmentQuestions
+                    (AssessmentId, SkillId, QuestionText, OptionA, OptionB,
+                     OptionC, OptionD, CorrectOption, AssessmentVersionId,
+                     QuestionBankId)
+                SELECT AssessmentId, SkillId, QuestionText, OptionA, OptionB,
+                       OptionC, OptionD, CorrectOption, @NewVersionId,
+                       QuestionBankId
+                FROM dbo.AssessmentQuestions
+                WHERE AssessmentVersionId = @SourceVersionId;
+                """,
+                new
                 {
-                    return NotFound("Assessment not found.");
-                }
-
-                return Ok(result);
-            }
-            catch (Exception ex)
-            {
-                return StatusCode(
-                    500,
-                    "Error while fetching assessment: " + ex.Message);
-            }
+                    NewVersionId = newVersionId,
+                    SourceVersionId = source.AssessmentVersionId
+                },
+                transaction);
         }
 
-        // POST: api/Assessment
-        [HttpPost]
-        public async Task<IActionResult> Create(
-            AssessmentCreateDto dto)
+        transaction.Commit();
+        return Ok(new
         {
-            try
-            {
-                int id = await _assessmentService.Create(dto);
+            assessmentVersionId = newVersionId,
+            versionNumber = nextVersion,
+            versionStatus = "Draft"
+        });
+    }
 
-                return Ok(new
-                {
-                    message = "Assessment created successfully.",
-                    assessmentId = id
-                });
-            }
-            catch (Exception ex)
-            {
-                return StatusCode(
-                    500,
-                    "Error while creating assessment: " + ex.Message);
-            }
-        }
+    [HttpDelete("{id:int}/draft")]
+    public async Task<IActionResult> DeleteDraft(int id)
+    {
+        using var connection = _connectionFactory.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
 
-        // PUT: api/Assessment/1
-        [HttpPut("{id}")]
-        public async Task<IActionResult> Update(
-            int id,
-            AssessmentUpdateDto dto)
+        var versionId = await connection.ExecuteScalarAsync<int?>(
+            """
+            SELECT TOP (1) AssessmentVersionId
+            FROM dbo.AssessmentVersions
+            WHERE AssessmentId = @Id AND VersionStatus = 'Draft'
+            ORDER BY VersionNumber DESC;
+            """,
+            new { Id = id },
+            transaction);
+
+        if (versionId is null) return NotFound("Draft version not found.");
+
+        var hasAttempts = await connection.ExecuteScalarAsync<bool>(
+            """
+            SELECT CASE WHEN EXISTS
+            (
+                SELECT 1 FROM dbo.AssessmentAttempts
+                WHERE AssessmentVersionId = @VersionId
+            ) THEN 1 ELSE 0 END;
+            """,
+            new { VersionId = versionId.Value },
+            transaction);
+
+        if (hasAttempts)
         {
-            try
-            {
-                bool result = await _assessmentService.Update(
-                    id,
-                    dto);
-
-                if (!result)
-                {
-                    return NotFound("Assessment not found.");
-                }
-
-                return Ok("Assessment updated successfully.");
-            }
-            catch (Exception ex)
-            {
-                return StatusCode(
-                    500,
-                    "Error while updating assessment: " + ex.Message);
-            }
+            transaction.Rollback();
+            return Conflict("This draft has assessment attempts and cannot be deleted.");
         }
 
-        // DELETE: api/Assessment/1
-        [HttpDelete("{id}")]
-        public async Task<IActionResult> Delete(int id)
+        await connection.ExecuteAsync(
+            "DELETE FROM dbo.AssessmentQuestions WHERE AssessmentVersionId = @VersionId;",
+            new { VersionId = versionId.Value },
+            transaction);
+        await connection.ExecuteAsync(
+            "DELETE FROM dbo.AssessmentVersions WHERE AssessmentVersionId = @VersionId;",
+            new { VersionId = versionId.Value },
+            transaction);
+
+        transaction.Commit();
+        return Ok(new { message = "Draft version discarded." });
+    }
+
+    [HttpPost("{id:int}/publish")]
+    public async Task<IActionResult> Publish(int id)
+    {
+        using var connection = _connectionFactory.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+
+        var assessment = await connection.QuerySingleOrDefaultAsync<AssessmentRow>(
+            """
+            SELECT AssessmentId, AssessmentType, SkillId
+            FROM dbo.Assessments
+            WHERE AssessmentId = @Id;
+            """,
+            new { Id = id },
+            transaction);
+
+        if (assessment is null) return NotFound("Assessment not found.");
+
+        var draft = await connection.QuerySingleOrDefaultAsync<VersionRow>(
+            """
+            SELECT TOP (1)
+                AssessmentVersionId, VersionNumber, SkillLevelId
+            FROM dbo.AssessmentVersions
+            WHERE AssessmentId = @Id AND VersionStatus = 'Draft'
+            ORDER BY VersionNumber DESC;
+            """,
+            new { Id = id },
+            transaction);
+
+        if (draft is null) return Conflict("Create a draft version before publishing.");
+
+        var questionCount = await connection.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM dbo.AssessmentQuestions WHERE AssessmentVersionId = @VersionId;",
+            new { VersionId = draft.AssessmentVersionId },
+            transaction);
+
+        if (questionCount == 0) return BadRequest("Add at least one question before publishing.");
+
+        if (assessment.AssessmentType == "Skill")
         {
-            try
-            {
-                bool result = await _assessmentService.Delete(id);
+            if (assessment.SkillId is null || draft.SkillLevelId is null)
+                return BadRequest("Skill assessments require a skill and a skill level.");
 
-                if (!result)
+            var invalidQuestionCount = await connection.ExecuteScalarAsync<int>(
+                """
+                SELECT COUNT(*)
+                FROM dbo.AssessmentQuestions
+                WHERE AssessmentVersionId = @VersionId
+                  AND (SkillId IS NULL OR SkillId <> @SkillId);
+                """,
+                new
                 {
-                    return NotFound("Assessment not found.");
-                }
+                    VersionId = draft.AssessmentVersionId,
+                    assessment.SkillId
+                },
+                transaction);
 
-                return Ok("Assessment deleted successfully.");
-            }
-            catch (Exception ex)
-            {
-                return StatusCode(
-                    500,
-                    "Error while deleting assessment: " + ex.Message);
-            }
+            if (invalidQuestionCount > 0)
+                return BadRequest("Every question in a skill assessment must match its assigned skill.");
         }
+
+        await connection.ExecuteAsync(
+            """
+            UPDATE dbo.AssessmentVersions
+            SET VersionStatus = 'Archived'
+            WHERE AssessmentId = @Id AND VersionStatus = 'Published';
+
+            UPDATE dbo.AssessmentVersions
+            SET VersionStatus = 'Published'
+            WHERE AssessmentVersionId = @VersionId
+              AND VersionStatus = 'Draft';
+            """,
+            new { Id = id, VersionId = draft.AssessmentVersionId },
+            transaction);
+
+        transaction.Commit();
+        return Ok(new
+        {
+            message = "Assessment version published.",
+            assessmentVersionId = draft.AssessmentVersionId,
+            versionNumber = draft.VersionNumber
+        });
+    }
+
+    [HttpPatch("{id:int}/status")]
+    public async Task<IActionResult> SetStatus(int id, [FromBody] AssessmentStatusRequest request)
+    {
+        using var connection = _connectionFactory.CreateConnection();
+        var rows = await connection.ExecuteAsync(
+            "UPDATE dbo.Assessments SET IsActive = @IsActive WHERE AssessmentId = @Id;",
+            new { Id = id, request.IsActive });
+        return rows == 0 ? NotFound("Assessment not found.") : NoContent();
+    }
+
+    [HttpDelete("{id:int}")]
+    public async Task<IActionResult> Delete(int id)
+    {
+        var deleted = await _assessmentService.Delete(id);
+        return deleted ? NoContent() : NotFound("Assessment not found.");
+    }
+
+    private sealed class AssessmentRow
+    {
+        public int AssessmentId { get; set; }
+        public string AssessmentName { get; set; } = "";
+        public string? Description { get; set; }
+        public string AssessmentType { get; set; } = "";
+        public int? SkillId { get; set; }
+        public int? DurationMinutes { get; set; }
+        public decimal? PassingPercentage { get; set; }
+    }
+
+    private sealed class VersionRow
+    {
+        public int AssessmentVersionId { get; set; }
+        public int VersionNumber { get; set; }
+        public string? AssessmentName { get; set; }
+        public string? Description { get; set; }
+        public int? DurationMinutes { get; set; }
+        public decimal? PassingPercentage { get; set; }
+        public int? MaxAttempts { get; set; }
+        public int? RetakeWaitDays { get; set; }
+        public int? SkillLevelId { get; set; }
+    }
+
+    public sealed class AssessmentStatusRequest
+    {
+        public bool IsActive { get; set; }
     }
 }

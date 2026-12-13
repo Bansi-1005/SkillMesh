@@ -1,4 +1,5 @@
 ﻿using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SkillMesh.API.DTOs.LearnerSkills;
 using SkillMesh.API.Interfaces.IServices;
@@ -7,6 +8,7 @@ namespace SkillMesh.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize(Roles = "Admin,Super Admin")]
     public class LearnerSkillController : ControllerBase
     {
         private readonly ILearnerSkillService _learnerSkillService;

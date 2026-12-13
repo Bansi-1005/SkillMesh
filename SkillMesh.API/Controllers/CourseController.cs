@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Http;
+﻿using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SkillMesh.API.DTOs.Courses;
 using SkillMesh.API.Interfaces.IServices;
@@ -55,10 +56,24 @@ namespace SkillMesh.API.Controllers
 
         // POST: api/Course
         [HttpPost]
+        [Authorize(Roles = "Admin,Super Admin")]
         public async Task<IActionResult> Create(CourseCreateDto dto)
         {
             try
             {
+                if (!int.TryParse(
+                        User.FindFirstValue(ClaimTypes.NameIdentifier),
+                        out var userId))
+                {
+                    return Unauthorized();
+                }
+
+                if (dto.SkillIds.Count == 0)
+                {
+                    return BadRequest("Select at least one skill for this course.");
+                }
+
+                dto.CreatedByUserId = userId;
                 int courseId = await _courseService.Create(dto);
 
                 return Ok(new
@@ -75,6 +90,7 @@ namespace SkillMesh.API.Controllers
 
         // PUT: api/Course/1
         [HttpPut("{id}")]
+        [Authorize(Roles = "Admin,Super Admin")]
         public async Task<IActionResult> Update(
             int id,
             CourseUpdateDto dto)
@@ -98,6 +114,7 @@ namespace SkillMesh.API.Controllers
 
         // DELETE: api/Course/1
         [HttpDelete("{id}")]
+        [Authorize(Roles = "Admin,Super Admin")]
         public async Task<IActionResult> Delete(int id)
         {
             try

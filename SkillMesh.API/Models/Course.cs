@@ -10,5 +10,14 @@
         public decimal? DurationHours { get; set; }
         public bool IsPublished { get; set; }
         public DateTime CreatedAt { get; set; }
+        public List<int> SkillIds { get; set; } = [];
+        public List<CourseSkillSummary> Skills { get; set; } = [];
+        public int? FinalAssessmentVersionId { get; set; }
+    }
+
+    public sealed class CourseSkillSummary
+    {
+        public int SkillId { get; set; }
+        public string SkillName { get; set; } = "";
     }
 }

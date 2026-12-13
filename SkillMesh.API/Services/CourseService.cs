@@ -49,7 +49,8 @@ namespace SkillMesh.API.Services
                     Description = dto.Description,
                     Difficulty = dto.Difficulty,
                     DurationHours = dto.DurationHours,
-                    IsPublished = false
+                    IsPublished = false,
+                    SkillIds = dto.SkillIds.Distinct().ToList()
                 };
 
                 return await _courseRepo.Create(course);
@@ -70,7 +71,8 @@ namespace SkillMesh.API.Services
                     Description = dto.Description,
                     Difficulty = dto.Difficulty,
                     DurationHours = dto.DurationHours,
-                    IsPublished = dto.IsPublished
+                    IsPublished = dto.IsPublished,
+                    SkillIds = dto.SkillIds.Distinct().ToList()
                 };
 
                 return await _courseRepo.Update(id, course);

@@ -8,9 +8,15 @@
 
         public string AssessmentType { get; set; }
 
+        public int? SkillLevelId { get; set; }
+
         public int? DurationMinutes { get; set; }
 
         public decimal? PassingPercentage { get; set; }
+
+        public int MaxAttempts { get; set; } = 3;
+
+        public int RetakeWaitDays { get; set; } = 7;
 
         public bool IsActive { get; set; }
     }
